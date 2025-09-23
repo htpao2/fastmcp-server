@@ -5,21 +5,23 @@ This server provides a simple "Greeter" service with a single tool: `hello`.
 It is built using the official `mcp` Python SDK and follows the patterns
 from the official documentation.
 
-To run this server:
-1. Make sure you have the dependencies installed: pip install "mcp[cli]"
-2. Execute the script: python mcp_server.py
-"""
+This version is modified to use the SSE transport over HTTP, allowing it to be
+load-balanced.
 
+To run this server:
+1. Make sure you have the dependencies installed: pip install -r requirements.txt
+2. Execute the script with host and port: python mcp_server.py --port 8001
+"""
+import argparse
+import uvicorn
+import asyncio
 from mcp.server.fastmcp import FastMCP
+from mcp.server.sse import SseServerTransport
+from starlette.applications import Starlette
+from starlette.routing import Route, Mount
 
 # 1. Initialize the FastMCP server with a unique name.
-# This name is used by clients to identify the server.
-mcp = FastMCP(
-    "greeter-server",
-    title="Greeter Server",
-    description="A simple MCP server that can greet users.",
-    version="1.0.0"
-)
+mcp = FastMCP("greeter-server")
 
 @mcp.tool()
 async def hello(name: str) -> str:
@@ -33,15 +35,37 @@ async def hello(name: str) -> str:
         A personalized greeting message.
     """
     print(f"Tool 'hello' was called with name: {name}")
-    return f"Hello, {name}! This message is from the MCP server."
+    return f"Hello, {name}! This message is from an MCP server instance."
+
+# 2. Set up the SSE transport
+transport = SseServerTransport("/messages/")
+
+# Define handler functions
+async def handle_sse(request):
+    """Handles the SSE connection from the client."""
+    async with transport.connect_sse(
+        request.scope, request.receive, request._send
+    ) as streams:
+        await mcp._mcp_server.run(
+            streams[0], streams[1], mcp._mcp_server.create_initialization_options()
+        )
+
+# 3. Create a Starlette web application
+app = Starlette(routes=[
+    Route("/sse/", endpoint=handle_sse),
+    Mount("/messages/", app=transport.handle_post_message),
+])
+
 
 if __name__ == "__main__":
-    # 2. Run the server.
-    # The `stdio` transport is used for local communication, where the server
-    # communicates with a client over standard input/output. This is the
-    # simplest transport and is ideal for local tools and desktop integrations.
-    # Other transports like 'sse' (Server-Sent Events) can be used for web
-    # scenarios.
-    print("Starting MCP Greeter Server with stdio transport...")
-    print("The server is now waiting for a client to connect and send JSON-RPC messages.")
-    mcp.run(transport='stdio')
+    parser = argparse.ArgumentParser(description="Run the MCP Greeter Server with SSE transport.")
+    parser.add_argument("--host", type=str, default="127.0.0.1", help="Host to bind the server to.")
+    parser.add_argument("--port", type=int, default=8000, help="Port to bind the server to.")
+    args = parser.parse_args()
+
+    print(f"Starting MCP Greeter Server with SSE transport on {args.host}:{args.port}")
+    print(f"SSE endpoint available at http://{args.host}:{args.port}/sse/")
+    print("The server is now ready to accept HTTP connections.")
+
+    # 4. Run the server using uvicorn
+    uvicorn.run(app, host=args.host, port=args.port)
